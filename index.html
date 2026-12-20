@@ -60,7 +60,11 @@ $('chk').onclick=function(){
 
 $('go').onclick=function(){
   gl=$('gl').getContext('webgl',{xrCompatible:true});
-  navigator.xr.requestSession('immersive-ar',{optionalFeatures:['camera-access','dom-overlay'],domOverlay:{root:$('ovl')}}).then(function(s){
+  var full={optionalFeatures:['camera-access','dom-overlay'],domOverlay:{root:$('ovl')}};
+  navigator.xr.requestSession('immersive-ar',full).catch(function(e){
+    line('Full mode refused ('+e.message+'). Retrying plain tracking…');
+    return navigator.xr.requestSession('immersive-ar',{});
+  }).then(function(s){
     sess=s;$('ovl').style.display='block';trail=[];dist=0;last=null;start=null;
     s.addEventListener('end',function(){$('ovl').style.display='none';sess=null;line('Session ended. Distance walked: '+dist.toFixed(2)+' m'+(start&&last?', ended '+Math.hypot(last.x-start.x,last.z-start.z).toFixed(2)+' m from the start.':''))});
     s.updateRenderState({baseLayer:new XRWebGLLayer(s,gl)});
