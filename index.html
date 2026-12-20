@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Robot brain: auto drive test</title>
-<meta name="claude:search" content="A phone camera obstacle-avoidance tester for a DIY robot car. It reads the rear camera, scores left, centre and right zones for obstacles, and shows drive commands (forward, left, right, slow, stop) with a simulated car on a mini-map.">
+<meta name="claude:search" content="A phone camera obstacle-avoidance tester for a DIY robot car. It finds gaps wide enough to drive through, estimates obstacle distance from where objects meet the floor, backs up and rescans when boxed in, and can use an object-detection model.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Space+Grotesk:wght@400;500;700&display=swap">
 <style>
@@ -20,23 +20,23 @@ h1{font-size:1.2rem;margin:0;font-weight:700}
 .sub{color:var(--mute);font-size:.85rem;margin:0}
 button{font:inherit;font-weight:500;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 14px;min-height:44px;cursor:pointer}
 button.pri{background:var(--acc);color:var(--acc-ink);border-color:var(--acc)}
+button:disabled{opacity:.5}
 button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .view{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:4/3;border:1px solid var(--line)}
 .view video,.view canvas{position:absolute;inset:0;width:100%;height:100%}
 .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:18px;color:#cfe0da;font-size:.95rem}
-.cmd{display:flex;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin:10px 0}
-.cmd b{font:500 2rem "JetBrains Mono",monospace;letter-spacing:.02em}
+.cmd{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin:10px 0}
+.cmd b{font:500 2rem "JetBrains Mono",monospace}
 .cmd small{color:var(--mute);font-size:.8rem;text-align:right}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .row>button{flex:1 1 130px}
-.zones{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
-.z{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;font:500 .8rem "JetBrains Mono",monospace}
-.bar{height:6px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden}
-.bar i{display:block;height:100%;width:0;background:var(--ok)}
 label{display:flex;justify-content:space-between;color:var(--mute);font-size:.9rem}
+label.chk{justify-content:flex-start;gap:8px;align-items:center;color:var(--ink);min-height:36px}
 input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 12px}
+input[type=checkbox]{accent-color:var(--acc);width:20px;height:20px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
 .panel h2{font-size:.95rem;margin:0 0 8px}
+.mono{font:500 .78rem "JetBrains Mono",monospace;color:var(--mute)}
 #map{width:100%;aspect-ratio:2/1;border-radius:8px;background:var(--bg);display:block}
 #log{font:500 .78rem/1.6 "JetBrains Mono",monospace;color:var(--mute);max-height:130px;overflow:auto;margin:0;padding:0;list-style:none}
 </style>
@@ -44,7 +44,7 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 12px}
 <body>
 <div class="wrap">
 <header>
-<div><h1>Robot brain</h1><p class="sub">Auto drive test, no motors needed</p></div>
+<div><h1>Robot brain</h1><p class="sub">Auto drive test v3 – model first</p></div>
 <button id="theme" aria-label="Toggle light or dark theme">Theme</button>
 </header>
 
@@ -61,123 +61,191 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 12px}
 <button id="cal" disabled>Calibrate on open floor</button>
 </div>
 
-<div class="zones">
-<div class="z">LEFT <span id="s0">–</span><div class="bar"><i id="b0"></i></div></div>
-<div class="z">CENTRE <span id="s1">–</span><div class="bar"><i id="b1"></i></div></div>
-<div class="z">RIGHT <span id="s2">–</span><div class="bar"><i id="b2"></i></div></div>
+<div class="panel">
+<label class="chk"><input type="checkbox" id="usemodel" checked> Object detection model</label>
+<div class="mono" id="mstat">Model: not loaded yet</div>
+<label class="chk"><input type="checkbox" id="useedge"> Floor edge detector</label>
+<div class="mono" id="gapinfo" style="margin-top:6px">Gap: –</div>
 </div>
 
 <div class="panel">
-<label>Sensitivity <span id="sv">5</span></label>
+<label>Sensitivity of edge detector <span id="sv">5</span></label>
 <input type="range" id="sens" min="1" max="10" value="5">
-<label>Look-ahead height (how much of the lower frame counts) <span id="hv">60%</span></label>
-<input type="range" id="hgt" min="30" max="90" value="60">
+<label>Look-ahead height <span id="hv">65%</span></label>
+<input type="range" id="hgt" min="30" max="90" value="65">
+<label>Gap needed to drive through (of 16 columns) <span id="gv">4</span></label>
+<input type="range" id="gap" min="2" max="8" value="4">
+<label>Stop distance (higher means react later) <span id="nv">80%</span></label>
+<input type="range" id="near" min="55" max="95" value="80">
 <h2>Virtual car</h2>
 <canvas id="map" width="480" height="240"></canvas>
 </div>
 
 <div class="panel"><h2>Command log</h2><ul id="log"></ul></div>
-<p class="sub">How it works: each frame is shrunk to 64 × 48. Open floor has little texture, so edges and brightness changes in the lower part of the frame mean something is close. Calibrate once on clear floor so it learns what your floor looks like.</p>
+<p class="sub">Each obstacle’s distance is read from where it meets the floor: the lower that contact point sits in the picture, the closer it is. The car drives toward the widest gap that is wide enough, and when none is, it backs up and turns to look again.</p>
 </div>
 
 <script>
 (function(){
 var $=function(i){return document.getElementById(i)};
 var vid=$('vid'),ov=$('ov'),octx=ov.getContext('2d'),msg=$('msg');
-var W=64,H=48,off=document.createElement('canvas');off.width=W;off.height=H;
+var W=64,H=48,NC=16,CW=4;
+var off=document.createElement('canvas');off.width=W;off.height=H;
 var ctx=off.getContext('2d',{willReadFrequently:true});
 var running=false,stream=null,timer=null;
-var base=null,calFrames=0,calAcc=null;
-var smooth=[0,0,0],blocked=[false,false,false];
-var cmd='IDLE',pending=null,pendCount=0;
+var baseE=null,baseL=null,calFrames=0,calE=null,calL=null;
+var devS=new Float32Array(NC*H);
+var cf=new Float32Array(NC),mf=new Float32Array(NC);
+var cmd='IDLE',pending=null,pendCount=0,lastChange=0;
+var mode='drive',modeT=0,scanDir=1,dets=[],detT=0,model=null,modelState=0;
 var map=$('map'),mctx=map.getContext('2d');
 var car={x:240,y:200,a:-Math.PI/2},trail=[];
 
-/* theme */
 var root=document.documentElement;
 $('theme').onclick=function(){
   var dark=root.getAttribute('data-theme')?root.getAttribute('data-theme')==='dark':matchMedia('(prefers-color-scheme:dark)').matches;
   root.setAttribute('data-theme',dark?'light':'dark');drawMap();
 };
-$('sens').oninput=function(){$('sv').textContent=this.value};
-$('hgt').oninput=function(){$('hv').textContent=this.value+'%'};
+[['sens','sv',''],['hgt','hv','%'],['gap','gv',''],['near','nv','%']].forEach(function(a){
+  $(a[0]).oninput=function(){$(a[1]).textContent=this.value+a[2]};
+});
 
-/* hook for later: send the command to the ESP8266 */
 function sendCommand(c){ /* later: fetch('http://ESP_IP/'+c.toLowerCase()) */ }
 
+/* ---------- edge detector: per-column distance of the nearest obstacle ---------- */
 function analyse(){
   ctx.drawImage(vid,0,0,W,H);
-  var d=ctx.getImageData(0,0,W,H).data,g=new Float32Array(W*H),i;
+  var d=ctx.getImageData(0,0,W,H).data,g=new Float32Array(W*H),i,c,y,x;
   for(i=0;i<W*H;i++)g[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];
-  var y0=Math.round(H*(1-$('hgt').value/100)),res=[];
-  for(var z=0;z<3;z++){
-    var x0=Math.floor(z*W/3)+1,x1=Math.floor((z+1)*W/3)-1,e=0,l=0,n=0;
-    for(var y=Math.max(1,y0);y<H-1;y++)for(var x=x0;x<x1;x++){
-      var k=y*W+x;
-      e+=Math.abs(g[k+1]-g[k-1])+Math.abs(g[k+W]-g[k-W]);l+=g[k];n++;
-    }
-    res.push({e:e/n/2,l:l/n});
+  var E=new Float32Array(NC*H),L=new Float32Array(NC*H);
+  for(c=0;c<NC;c++)for(y=1;y<H-1;y++){
+    var e=0,l=0,n=0;
+    for(x=c*CW;x<c*CW+CW;x++){var xx=Math.min(W-2,Math.max(1,x)),k=y*W+xx;
+      e+=Math.abs(g[k+1]-g[k-1])+Math.abs(g[k+W]-g[k-W]);l+=g[k];n++}
+    E[c*H+y]=e/n/2;L[c*H+y]=l/n;
   }
-  return res;
+  if(calFrames>0){
+    if(!calE){calE=new Float32Array(NC*H);calL=new Float32Array(NC*H)}
+    for(i=0;i<NC*H;i++){calE[i]+=E[i];calL[i]+=L[i]}
+    if(--calFrames===0){
+      baseE=calE.map(function(v){return v/15});baseL=calL.map(function(v){return v/15});calE=calL=null;
+      $('cal').textContent='Recalibrate';log('Calibrated on open floor');
+    }
+  }
+  var thr=1.1-.09*$('sens').value,y0=Math.round(H*(1-$('hgt').value/100));
+  for(c=0;c<NC;c++){
+    var best=-1;
+    for(y=1;y<H-1;y++){
+      var j=c*H+y,dv=Math.max((E[j]-(baseE?baseE[j]:3))/8,baseL?Math.abs(L[j]-baseL[j])/70:0);
+      devS[j]=devS[j]*.5+Math.min(2,Math.max(0,dv))*.5;
+    }
+    for(y=H-2;y>=Math.max(2,y0);y--){
+      if(devS[c*H+y]>thr&&devS[c*H+y-1]>thr){best=y;break}
+    }
+    cf[c]=cf[c]*.6+(best<0?0:best/H)*.4;
+  }
 }
+
+/* ---------- object model ---------- */
+function loadScript(u){return new Promise(function(res,rej){var s=document.createElement('script');s.src=u;s.onload=res;s.onerror=rej;document.head.appendChild(s)})}
+function loadModel(){
+  if(modelState)return;modelState=1;$('mstat').textContent='Model: loading…';
+  loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js')
+  .then(function(){return loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js')})
+  .then(function(){return cocoSsd.load({base:'lite_mobilenet_v2'})})
+  .then(function(m){model=m;modelState=2;$('mstat').textContent='Model: ready (COCO-SSD, 80 object types)';detectLoop()})
+  .catch(function(){modelState=3;$('mstat').textContent='Model unavailable here: the network is blocked. The edge detector still works. Host the file on GitHub Pages to use the model.'});
+}
+function detectLoop(){
+  if(!model||!running||!$('usemodel').checked){if(model)setTimeout(detectLoop,400);return}
+  model.detect(vid,8,0.5).then(function(p){
+    dets=p;detT=performance.now();
+    mf.fill(0);
+    var vw=vid.videoWidth,vh=vid.videoHeight;
+    p.forEach(function(o){
+      var a=Math.max(0,Math.floor(o.bbox[0]/vw*NC)),b=Math.min(NC-1,Math.floor((o.bbox[0]+o.bbox[2])/vw*NC));
+      var bot=Math.min(1,(o.bbox[1]+o.bbox[3])/vh);
+      for(var c=a;c<=b;c++)mf[c]=Math.max(mf[c],bot);
+    });
+  }).catch(function(){}).then(function(){setTimeout(detectLoop,100)});
+}
+
+/* ---------- decision ---------- */
+function decide(){
+  var now=performance.now(),near=$('near').value/100,slow=near-.18,gap=+$('gap').value,half=Math.ceil(gap/2),mid=NC/2;
+  if(!$('useedge').checked&&!(model&&$('usemodel').checked))return['STOP','Model not ready yet'];
+  if(now-detT>900)mf.fill(0);
+  var f=[],c;
+  for(c=0;c<NC;c++)f[c]=Math.max($('useedge').checked?cf[c]:0,$('usemodel').checked?mf[c]:0);
+  function centreFree(){for(var k=mid-half;k<mid+half;k++)if(f[k]>=near)return false;return true}
+  var bs=0,bl=0,s=-1;
+  for(c=0;c<=NC;c++){
+    if(c<NC&&f[c]<near){if(s<0)s=c}
+    else if(s>=0){if(c-s>bl){bl=c-s;bs=s}s=-1}
+  }
+  $('gapinfo').textContent='Widest gap: '+bl+' of '+NC+' columns (need '+gap+')';
+  lastF=f;lastGap=[bs,bl];
+  if(mode==='back'){
+    if(now-modeT<1200)return['BACK','Boxed in, reversing'];
+    var l=0,r=0;for(c=0;c<mid;c++){l+=f[c];r+=f[c+mid]}
+    scanDir=l<=r?-1:1;mode='scan';modeT=now;
+  }
+  if(mode==='scan'){
+    if(centreFree()&&bl>=gap){mode='drive'}
+    else if(now-modeT>3200){mode='back';modeT=now;return['BACK','Nothing found, reversing again']}
+    else return[scanDir<0?'LEFT':'RIGHT','Looking for a way out'];
+  }
+  if(centreFree()){
+    for(c=mid-half;c<mid+half;c++)if(f[c]>=slow)return['SLOW','Something ahead, easing off'];
+    return['FORWARD','Path is clear'];
+  }
+  if(bl>=gap)return[bs+bl/2<mid?'LEFT':'RIGHT','Steering to a gap '+bl+' columns wide'];
+  mode='back';modeT=now;return['BACK','No gap wide enough, reversing'];
+}
+var lastF=[],lastGap=[0,0];
 
 function tick(){
   if(!running||vid.readyState<2)return;
-  var r=analyse();
-  if(calFrames>0){
-    if(!calAcc)calAcc=[{e:0,l:0},{e:0,l:0},{e:0,l:0}];
-    for(var z=0;z<3;z++){calAcc[z].e+=r[z].e;calAcc[z].l+=r[z].l}
-    calFrames--;
-    if(calFrames===0){base=calAcc.map(function(a){return{e:a.e/15,l:a.l/15}});calAcc=null;$('cal').textContent='Recalibrate';log('Calibrated on open floor')}
-  }
-  var s=+$('sens').value,thr=1.1-.09*s,sc=[];
-  for(var z=0;z<3;z++){
-    var b=base?base[z]:{e:3,l:null};
-    var es=(r[z].e-b.e)/8,ls=b.l===null?0:Math.abs(r[z].l-b.l)/70;
-    var v=Math.max(0,Math.min(1.5,Math.max(es,ls*.8)));
-    smooth[z]=smooth[z]*.5+v*.5;
-    if(!blocked[z]&&smooth[z]>thr)blocked[z]=true;
-    else if(blocked[z]&&smooth[z]<thr*.8)blocked[z]=false;
-    sc.push(smooth[z]);
-    $('s'+z).textContent=smooth[z].toFixed(2);
-    var bar=$('b'+z);bar.style.width=Math.min(100,smooth[z]/thr*60)+'%';
-    bar.style.background=blocked[z]?'var(--bad)':'var(--ok)';
-  }
-  decide();draw(thr);
-}
-
-function decide(){
-  var L=blocked[0],C=blocked[1],R=blocked[2],c,w;
-  if(!C&&!L&&!R){c='FORWARD';w='Path is clear'}
-  else if(!C){c='SLOW';w=(L?'Left':'Right')+' side is close'}
-  else if(!L||!R){
-    var goLeft=!L&&(R||smooth[0]<=smooth[2]);
-    c=goLeft?'LEFT':'RIGHT';w='Blocked ahead, '+(goLeft?'left':'right')+' is more open';
-  }else{c='STOP';w='Blocked on all sides'}
-  /* need 2 matching frames in a row before changing, to avoid flicker */
-  if(c===cmd){pending=null;pendCount=0}
-  else if(c===pending){if(++pendCount>=2){setCmd(c,w)}}
+  analyse();
+  var r=decide(),c=r[0],now=performance.now();
+  if(c===cmd){pending=null;pendCount=0;$('why').textContent=r[1]}
+  else if(c===pending){if(++pendCount>=3&&(now-lastChange>500||c==='STOP'||c==='BACK')){lastChange=now;setCmd(c,r[1])}}
   else{pending=c;pendCount=1}
-  if(c===cmd)$('why').textContent=w;
+  draw();
 }
 function setCmd(c,w){cmd=c;pending=null;pendCount=0;$('cmd').textContent=c;$('why').textContent=w;log(c+' – '+w);sendCommand(c)}
 function log(t){var li=document.createElement('li'),ul=$('log');
-  li.textContent=new Date().toLocaleTimeString([], {hour12:false})+'  '+t;ul.insertBefore(li,ul.firstChild);
+  li.textContent=new Date().toLocaleTimeString([],{hour12:false})+'  '+t;ul.insertBefore(li,ul.firstChild);
   while(ul.children.length>30)ul.removeChild(ul.lastChild)}
 
-function draw(thr){
-  var w=ov.width=ov.clientWidth,h=ov.height=ov.clientHeight;
+/* ---------- overlay ---------- */
+function draw(){
+  var w=ov.width=ov.clientWidth,h=ov.clientHeight;ov.height=h;
   octx.clearRect(0,0,w,h);
-  var top=h*(1-$('hgt').value/100);
-  for(var z=0;z<3;z++){
-    octx.fillStyle=blocked[z]?'rgba(220,70,45,.42)':'rgba(40,190,110,.20)';
-    octx.fillRect(z*w/3+2,top,w/3-4,h-top);
+  var near=$('near').value/100,slow=near-.18,cw=w/NC,gap=+$('gap').value,half=Math.ceil(gap/2);
+  octx.setLineDash([6,5]);octx.strokeStyle='rgba(255,255,255,.65)';octx.lineWidth=1;
+  [near,slow].forEach(function(v){octx.beginPath();octx.moveTo(0,v*h);octx.lineTo(w,v*h);octx.stroke()});
+  octx.setLineDash([]);
+  for(var c=0;c<NC;c++){
+    var v=lastF[c]||0;if(v<=0)continue;
+    octx.fillStyle=v>=near?'rgba(225,70,45,.85)':v>=slow?'rgba(240,175,40,.85)':'rgba(60,200,120,.8)';
+    octx.fillRect(c*cw+1,v*h-3,cw-2,6);
+    if(v>=near){octx.fillStyle='rgba(225,70,45,.25)';octx.fillRect(c*cw+1,v*h,cw-2,h-v*h)}
   }
-  octx.strokeStyle='rgba(255,255,255,.6)';octx.setLineDash([6,5]);
-  octx.beginPath();octx.moveTo(0,top);octx.lineTo(w,top);octx.stroke();
+  octx.strokeStyle='#fff';octx.lineWidth=2;
+  octx.strokeRect((NC/2-half)*cw,h*.08,half*2*cw,h*.84);
+  octx.lineWidth=1;
+  if(performance.now()-detT<900&&$('usemodel').checked){
+    var sx=w/vid.videoWidth,sy=h/vid.videoHeight;
+    octx.font='12px "JetBrains Mono",monospace';
+    dets.forEach(function(o){
+      octx.strokeStyle='#4de0d0';octx.lineWidth=2;octx.strokeRect(o.bbox[0]*sx,o.bbox[1]*sy,o.bbox[2]*sx,o.bbox[3]*sy);
+      octx.fillStyle='#4de0d0';octx.fillText(o.class+' '+Math.round(o.score*100)+'%',o.bbox[0]*sx+3,o.bbox[1]*sy+13);
+    });
+  }
 }
 
-/* virtual car */
+/* ---------- virtual car ---------- */
 function drawMap(){
   var cs=getComputedStyle(document.body);
   mctx.clearRect(0,0,480,240);
@@ -193,7 +261,7 @@ function drawMap(){
 }
 setInterval(function(){
   if(!running)return;
-  var sp={FORWARD:3,SLOW:1.4}[cmd]||0;
+  var sp={FORWARD:3,SLOW:1.4,BACK:-1.8}[cmd]||0;
   if(cmd==='LEFT')car.a-=.07;if(cmd==='RIGHT')car.a+=.07;
   car.x=(car.x+Math.cos(car.a)*sp+480)%480;car.y=(car.y+Math.sin(car.a)*sp+240)%240;
   if(sp){trail.push([car.x,car.y]);if(trail.length>400)trail.shift()}
@@ -201,7 +269,7 @@ setInterval(function(){
 },50);
 drawMap();
 
-/* camera */
+/* ---------- camera ---------- */
 $('start').onclick=function(){
   if(running){stop();return}
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
@@ -209,13 +277,14 @@ $('start').onclick=function(){
   navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:640}},audio:false}).then(function(s){
     stream=s;vid.srcObject=s;return vid.play();
   }).then(function(){
-    msg.style.display='none';running=true;
+    msg.style.display='none';running=true;mode='drive';
     $('view').style.aspectRatio=(vid.videoWidth||4)+'/'+(vid.videoHeight||3);
     $('start').textContent='Stop camera';$('cal').disabled=false;
     setCmd('STOP','Starting up');timer=setInterval(tick,100);
+    if(modelState===0)loadModel();else if(model)detectLoop();
   }).catch(function(e){
     msg.style.display='flex';
-    msg.textContent='Camera unavailable ('+(e.name||'error')+'). Allow camera permission in the browser, and open this page over HTTPS directly, not inside another page.';
+    msg.textContent='Camera unavailable ('+(e.name||'error')+'). Allow camera permission, and open this page over HTTPS directly, not inside another page.';
   });
 };
 function stop(){
@@ -224,7 +293,7 @@ function stop(){
   octx.clearRect(0,0,ov.width,ov.height);msg.style.display='flex';msg.textContent='Camera stopped.';
   $('start').textContent='Start camera';$('cal').disabled=true;cmd='IDLE';$('cmd').textContent='IDLE';$('why').textContent='Camera is off';
 }
-$('cal').onclick=function(){calFrames=15;calAcc=null;$('cal').textContent='Calibrating…'};
+$('cal').onclick=function(){calFrames=15;calE=null;$('cal').textContent='Calibrating…'};
 })();
 </script>
 </body>
