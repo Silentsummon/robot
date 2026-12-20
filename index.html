@@ -44,7 +44,7 @@ input[type=checkbox]{accent-color:var(--acc);width:20px;height:20px}
 <body>
 <div class="wrap">
 <header>
-<div><h1>Robot brain</h1><p class="sub">Auto drive test v3 – model first</p></div>
+<div><h1>Robot brain</h1><p class="sub">Auto drive test v4 – decides on its own</p></div>
 <button id="theme" aria-label="Toggle light or dark theme">Theme</button>
 </header>
 
@@ -158,13 +158,13 @@ function loadModel(){
 }
 function detectLoop(){
   if(!model||!running||!$('usemodel').checked){if(model)setTimeout(detectLoop,400);return}
-  model.detect(vid,8,0.5).then(function(p){
+  model.detect(vid,8,0.4).then(function(p){
     dets=p;detT=performance.now();
     mf.fill(0);
     var vw=vid.videoWidth,vh=vid.videoHeight;
     p.forEach(function(o){
       var a=Math.max(0,Math.floor(o.bbox[0]/vw*NC)),b=Math.min(NC-1,Math.floor((o.bbox[0]+o.bbox[2])/vw*NC));
-      var bot=Math.min(1,(o.bbox[1]+o.bbox[3])/vh);
+      var hh=o.bbox[3]/vh,ww=o.bbox[2]/vw,bot=Math.max(Math.min(1,(o.bbox[1]+o.bbox[3])/vh),Math.min(1,hh*1.5),Math.min(1,Math.sqrt(hh*ww)*1.6));
       for(var c=a;c<=b;c++)mf[c]=Math.max(mf[c],bot);
     });
   }).catch(function(){}).then(function(){setTimeout(detectLoop,100)});
@@ -200,7 +200,12 @@ function decide(){
     return['FORWARD','Path is clear'];
   }
   if(bl>=gap)return[bs+bl/2<mid?'LEFT':'RIGHT','Steering to a gap '+bl+' columns wide'];
-  mode='back';modeT=now;return['BACK','No gap wide enough, reversing'];
+  var sl=0,sr=0;for(c=0;c<mid;c++){sl+=f[c];sr+=f[c+mid]}
+  sl/=mid;sr/=mid;
+  if(Math.min(sl,sr)>=near){mode='back';modeT=now;return['BACK','Blocked on every side, reversing'];}
+  if(Math.abs(sl-sr)>=.12)scanDir=sl<sr?-1:1;
+  mode='scan';modeT=now;
+  return[scanDir<0?'LEFT':'RIGHT','Blocked ahead, turning to the more open side'];
 }
 var lastF=[],lastGap=[0,0];
 
